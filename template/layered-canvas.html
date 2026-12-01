@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分层画布起稿模板 — Layered Canvas Starter</title>
+<style>
+  /* 字体栈: 预设 A 史诗衬线 (见 presets/typography.md) */
+  :root { --ui: rgba(16,32,52,.82); --uiEdge: #f2a65a; --text: #fdf3e3; --textDim: #b8c4d4; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#0b0f14;
+    font-family: Georgia, "Times New Roman", "Songti SC", "SimSun", serif; }
+  canvas { display:block; width:100%; height:100%; }
+  .ui { position:fixed; inset:0; pointer-events:none; display:flex; flex-direction:column;
+    align-items:center; justify-content:flex-start; padding:4vh 16px; }
+  h1 { color:var(--text); font-size:clamp(30px,5.4vw,54px); font-weight:700; letter-spacing:.06em;
+    text-shadow:0 2px 0 rgba(0,0,0,.35), 0 6px 24px rgba(0,0,0,.55); }
+  h1 .gold { background:linear-gradient(180deg,#fff3c4,#f5b942 55%,#b97e1e);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+    filter:drop-shadow(0 2px 3px rgba(0,0,0,.5)); }
+  p.sub { color:var(--textDim); margin-top:8px; font-size:clamp(13px,1.6vw,17px); letter-spacing:.14em; }
+  .bar { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); pointer-events:auto;
+    display:flex; gap:8px; background:var(--ui); border:1px solid var(--uiEdge); border-radius:999px;
+    padding:6px; backdrop-filter: blur(6px); }
+  .bar button { pointer-events:auto; cursor:pointer; border:1px solid transparent; background:transparent;
+    color:var(--text); font:inherit; font-size:13px; letter-spacing:.08em; padding:6px 14px; border-radius:999px; }
+  .bar button.on { border-color:var(--uiEdge); background:rgba(255,255,255,.08); }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div class="ui">
+  <h1>LAYERED <span class="gold">CANVAS</span></h1>
+  <p class="sub">分 层 起 稿 模 板 · 远 中 近 三 层 · 截 图 优 先</p>
+</div>
+<div class="bar" id="bar"></div>
+
+<script>
+"use strict";
+/* ================================================================
+   分层画布模板 — 层序 (从远到近, 见 template/LAYERS.md):
+   L0 天空渐变+光源  L1 远景剪影(视差0.2)  L2 中景(视差0.5)
+   L3 地面纹理      L4 主体(体积感+轮廓光+柔影)  L5 粒子
+   L6 收尾(暗角+颗粒)  L7 UI (DOM, 在 canvas 之上)
+   换题材: 只改 PALETTES 选板 + L2/L4 的形状, 层结构不动。
+   ================================================================ */
+const PALETTES = {
+  "ocean-dusk":  { skyTop:"#2e4a7a", skyBottom:"#f2a65a", far:"#3d5a80", mid:"#274156", ground:"#16283d", accent:"#ffb454", accent2:"#e4572e", glow:"#ffd98a" },
+  "neon-arcade": { skyTop:"#050510", skyBottom:"#141433", far:"#1d1d45", mid:"#2a2a5e", ground:"#0d0d26", accent:"#22d3ee", accent2:"#f471b5", glow:"#67e8f9" },
+  "cozy-garden": { skyTop:"#aee2ff", skyBottom:"#fdf6d8", far:"#9ccb86", mid:"#6faf5f", ground:"#7a5230", accent:"#ff8c42", accent2:"#e63946", glow:"#fff3b0" },
+  "ink-amber":   { skyTop:"#0b0f14", skyBottom:"#1a2332", far:"#232f42", mid:"#2f3f57", ground:"#11161d", accent:"#f5b942", accent2:"#2dd4bf", glow:"#fcd34d" },
+  "ember-isle":  { skyTop:"#07131c", skyBottom:"#12303c", far:"#16404f", mid:"#1d4e4a", ground:"#0a1f1a", accent:"#ff7b33", accent2:"#ffd166", glow:"#ffa552" }
+};
+let P = PALETTES["ocean-dusk"];
+
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+function resize(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  buildNoise(); buildRidges();
+}
+window.addEventListener("resize", resize);
+
+/* --- 确定性伪随机 (同种子同画面, 方便截图对比) --- */
+function rng(seed){ let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+
+/* --- 颗粒纹理 (L3 地面 / L6 收尾共用) --- */
+let noiseCv = null;
+function buildNoise(){
+  noiseCv = document.createElement("canvas"); noiseCv.width = noiseCv.height = 128;
+  const n = noiseCv.getContext("2d"), img = n.createImageData(128, 128), r = rng(42);
+  for (let i = 0; i < img.data.length; i += 4){
+    const v = 200 + Math.floor(r() * 55);
+    img.data[i] = img.data[i+1] = img.data[i+2] = v; img.data[i+3] = 255;
+  }
+  n.putImageData(img, 0, 0);
+}
+
+/* --- 程序化山脊线 (L1/L2): 正弦叠加, 种子固定 --- */
+let ridgeFar = [], ridgeMid = [];
+function ridge(seed, base, amp, step){
+  const r = rng(seed), pts = [], ph = [r()*6.28, r()*6.28, r()*6.28];
+  for (let x = -40; x <= W + 40; x += step){
+    const t = x / Math.max(W, 1);
+    pts.push([x, base + Math.sin(t*5.1 + ph[0]) * amp * .55
+                     + Math.sin(t*11.7 + ph[1]) * amp * .3
+                     + Math.sin(t*23.3 + ph[2]) * amp * .15]);
+  }
+  return pts;
+}
+function buildRidges(){
+  ridgeFar = ridge(7,  H * .52, H * .10, 14);
+  ridgeMid = ridge(19, H * .66, H * .07, 10);
+}
+function fillRidge(pts, horizon, color){
+  ctx.fillStyle = color; ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (const [x, y] of pts) ctx.lineTo(x, y);
+  ctx.lineTo(W + 40, horizon); ctx.lineTo(-40, horizon); ctx.closePath(); ctx.fill();
+}
+
+/* --- L4 主体: 带体积感的发光晶核 (换皮时替换形状, 保留 打光/投影 写法) --- */
+function drawHero(cx, cy, rad, t){
+  // 柔和投影 (先于本体, 压在地面上)
+  ctx.save();
+  ctx.fillStyle = "rgba(0,0,0,.38)";
+  ctx.beginPath(); ctx.ellipse(cx, cy + rad * 1.55, rad * 1.15, rad * .28, 0, 0, 6.29); ctx.fill();
+  ctx.restore();
+  // 光晕
+  const glow = ctx.createRadialGradient(cx, cy, rad * .2, cx, cy, rad * 3.1);
+  glow.addColorStop(0, P.glow + "55"); glow.addColorStop(1, P.glow + "00");
+  ctx.fillStyle = glow; ctx.fillRect(cx - rad * 3.1, cy - rad * 3.1, rad * 6.2, rad * 6.2);
+  // 本体: 径向渐变造体积 (光从左上)
+  const body = ctx.createRadialGradient(cx - rad * .38, cy - rad * .42, rad * .12, cx, cy, rad * 1.05);
+  body.addColorStop(0, "#ffffff"); body.addColorStop(.25, P.glow);
+  body.addColorStop(.62, P.accent); body.addColorStop(1, P.accent2);
+  ctx.fillStyle = body;
+  ctx.beginPath(); ctx.arc(cx, cy, rad, 0, 6.29); ctx.fill();
+  // 轮廓光: 右下缘一弧高光
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.lineWidth = Math.max(2, rad * .06);
+  ctx.beginPath(); ctx.arc(cx, cy, rad * .94, .5, 1.5); ctx.stroke();
+  ctx.restore();
+  // 顶部高光点
+  ctx.fillStyle = "rgba(255,255,255,.85)";
+  ctx.beginPath(); ctx.ellipse(cx - rad * .36, cy - rad * .44, rad * .16, rad * .1, -.6, 0, 6.29); ctx.fill();
+}
+
+/* --- L5 粒子: 上浮微光 --- */
+const motes = [];
+{ const r = rng(99); for (let i = 0; i < 46; i++)
+  motes.push({ x: r(), y: r(), s: .6 + r() * 1.9, v: .008 + r() * .02, ph: r() * 6.28 }); }
+function drawMotes(t){
+  ctx.save(); ctx.globalCompositeOperation = "lighter";
+  for (const m of motes){
+    const y = ((m.y - t * m.v) % 1 + 1) % 1, x = m.x + Math.sin(t * .7 + m.ph) * .008;
+    ctx.fillStyle = P.glow + "2e";
+    ctx.beginPath(); ctx.arc(x * W, y * H, m.s, 0, 6.29); ctx.fill();
+  }
+  ctx.restore();
+}
+
+/* --- 主循环 --- */
+function frame(ms){
+  const t = ms / 1000, sway = Math.sin(t * .11) * 14; // 慢速镜头漂移造视差
+  // L0 天空
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, P.skyTop); sky.addColorStop(1, P.skyBottom);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  // L0 光源 (低悬的太阳/月)
+  const sx = W * .72, sy = H * .4;
+  const sun = ctx.createRadialGradient(sx, sy, 4, sx, sy, H * .34);
+  sun.addColorStop(0, P.glow + "e6"); sun.addColorStop(.12, P.glow + "66"); sun.addColorStop(1, P.glow + "00");
+  ctx.fillStyle = sun; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = P.glow; ctx.beginPath(); ctx.arc(sx, sy, H * .045, 0, 6.29); ctx.fill();
+  // L1 远景 (视差 .2) + 雾化: 叠一层天空色低透明拉远
+  ctx.save(); ctx.translate(sway * .2, 0); fillRidge(ridgeFar, H, P.far); ctx.restore();
+  ctx.fillStyle = P.skyBottom + "22"; ctx.fillRect(0, H * .3, W, H * .45);
+  // L2 中景 (视差 .5)
+  ctx.save(); ctx.translate(sway * .5, 0); fillRidge(ridgeMid, H, P.mid); ctx.restore();
+  // L3 地面: 渐变 + 颗粒纹理
+  const g = ctx.createLinearGradient(0, H * .78, 0, H);
+  g.addColorStop(0, P.mid); g.addColorStop(.25, P.ground); g.addColorStop(1, "#00000088");
+  ctx.fillStyle = g; ctx.fillRect(0, H * .78, W, H * .22);
+  ctx.save(); ctx.globalAlpha = .05; ctx.globalCompositeOperation = "overlay";
+  const pat = ctx.createPattern(noiseCv, "repeat"); ctx.fillStyle = pat;
+  ctx.fillRect(0, H * .6, W, H * .4); ctx.restore();
+  // L4 主体 (悬浮微动)
+  drawHero(W * .5, H * .58 + Math.sin(t * .9) * 8, Math.min(W, H) * .085, t);
+  // L5 粒子
+  drawMotes(t);
+  // L6 收尾: 暗角 + 颗粒 (把图层焊成一张画, 不许删)
+  const vg = ctx.createRadialGradient(W/2, H/2, Math.min(W,H)*.42, W/2, H/2, Math.max(W,H)*.78);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.36)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.globalAlpha = .035; ctx.globalCompositeOperation = "overlay";
+  ctx.fillStyle = ctx.createPattern(noiseCv, "repeat"); ctx.fillRect(0, 0, W, H); ctx.restore();
+  requestAnimationFrame(frame);
+}
+
+/* --- 主题切换条 (演示选板; 正式游戏删掉或改成关卡主题) --- */
+const bar = document.getElementById("bar");
+Object.keys(PALETTES).forEach((id, i) => {
+  const b = document.createElement("button");
+  b.textContent = id; if (i === 0) b.className = "on";
+  b.onclick = () => { P = PALETTES[id];
+    document.querySelectorAll(".bar button").forEach(x => x.className = "");
+    b.className = "on"; };
+  bar.appendChild(b);
+});
+
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
