@@ -1,0 +1,16 @@
+name: compute-test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/compute-test.yml'
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print machine specs
+        run: |
+          echo "=== CPU ==="; nproc; lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          echo "=== MEM ==="; free -g
+          echo "=== DISK ==="; df -h / | tail -1
+          echo "=== OS ==="; uname -a; python3 --version
